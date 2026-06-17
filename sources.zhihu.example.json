@@ -1,0 +1,19 @@
+{
+  "timezone": "Asia/Shanghai",
+  "sources": [
+    {
+      "name": "知乎热榜",
+      "type": "zhihu_hotlist",
+      "category": "社区",
+      "weight": 1.2,
+      "limit": 50,
+      "cookie_env": "ZHIHU_COOKIE",
+      "headers": {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+        "Referer": "https://www.zhihu.com/hot",
+        "Accept": "application/json, text/plain, */*"
+      },
+      "enabled": true
+    }
+  ]
+}

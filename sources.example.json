@@ -1,0 +1,40 @@
+{
+  "timezone": "Asia/Shanghai",
+  "sources": [
+    {
+      "name": "Google News - 综合",
+      "url": "https://news.google.com/rss?hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+      "category": "综合",
+      "weight": 1.0,
+      "enabled": true
+    },
+    {
+      "name": "Google News - 科技",
+      "url": "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=zh-CN&gl=CN&ceid=CN:zh-Hans",
+      "category": "科技",
+      "weight": 1.1,
+      "enabled": true
+    },
+    {
+      "name": "BBC 中文",
+      "url": "https://feeds.bbci.co.uk/zhongwen/simp/rss.xml",
+      "category": "国际",
+      "weight": 1.0,
+      "enabled": true
+    },
+    {
+      "name": "知乎热榜",
+      "type": "zhihu_hotlist",
+      "category": "社区",
+      "weight": 1.2,
+      "limit": 50,
+      "cookie_env": "ZHIHU_COOKIE",
+      "headers": {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+        "Referer": "https://www.zhihu.com/hot",
+        "Accept": "application/json, text/plain, */*"
+      },
+      "enabled": false
+    }
+  ]
+}
