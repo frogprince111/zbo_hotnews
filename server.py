@@ -30,6 +30,9 @@ class HotNewsHandler(BaseHTTPRequestHandler):
         if self.path == "/api/latest":
             self.send_json(latest_payload())
             return
+        if self.path == "/api/sources":
+            self.send_json({"ok": True, "sources_text": default_sources_text()})
+            return
         if self.path.startswith("/reports/"):
             self.serve_report_file()
             return
@@ -39,7 +42,8 @@ class HotNewsHandler(BaseHTTPRequestHandler):
         if self.path != "/api/refresh":
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
-        result = refresh_reports()
+        body = self.read_json_body()
+        result = refresh_reports(body.get("sources_text", ""))
         status = HTTPStatus.OK if result["ok"] else HTTPStatus.INTERNAL_SERVER_ERROR
         self.send_json(result, status=status)
 
@@ -63,6 +67,17 @@ class HotNewsHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8")
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
     def serve_report_file(self) -> None:
         relative = unquote(self.path.removeprefix("/reports/")).split("?", 1)[0]
         target = (REPORTS / relative).resolve()
@@ -84,13 +99,14 @@ class HotNewsHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
-def refresh_reports() -> dict[str, Any]:
+def refresh_reports(sources_text: str = "") -> dict[str, Any]:
     REPORTS.mkdir(exist_ok=True)
+    config_path = write_runtime_config(sources_text)
     command = [
         sys.executable,
         str(ROOT / "hotnews.py"),
         "--config",
-        str(CONFIG),
+        str(config_path),
         "--out",
         str(REPORTS),
         "--hours",
@@ -109,6 +125,76 @@ def refresh_reports() -> dict[str, Any]:
         }
     )
     return payload
+
+
+def write_runtime_config(sources_text: str) -> Path:
+    sources = parse_sources_text(sources_text)
+    if not sources:
+        return CONFIG
+    path = REPORTS / "runtime-sources.json"
+    path.write_text(json.dumps({"timezone": "Asia/Shanghai", "sources": sources}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def parse_sources_text(sources_text: str) -> list[dict[str, Any]]:
+    sources: list[dict[str, Any]] = []
+    for raw_line in sources_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [part.strip() for part in line.split("|")]
+        if len(parts) >= 2:
+            name, url = parts[0], parts[1]
+            category = parts[2] if len(parts) >= 3 and parts[2] else "综合"
+            weight = parse_weight(parts[3] if len(parts) >= 4 else "")
+        else:
+            url = parts[0]
+            name = source_name_from_url(url)
+            category = "综合"
+            weight = 1.0
+        if not url.startswith(("http://", "https://", "file://")):
+            continue
+        sources.append(
+            {
+                "name": name or source_name_from_url(url),
+                "url": url,
+                "category": category,
+                "weight": weight,
+                "enabled": True,
+            }
+        )
+    return sources
+
+
+def parse_weight(value: str) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def source_name_from_url(url: str) -> str:
+    host = url.split("//", 1)[-1].split("/", 1)[0]
+    return host or "自定义源"
+
+
+def default_sources_text() -> str:
+    config = json.loads(CONFIG.read_text(encoding="utf-8"))
+    lines = []
+    for source in config.get("sources", []):
+        if not source.get("enabled", True) or source.get("type", "rss") != "rss":
+            continue
+        lines.append(
+            " | ".join(
+                [
+                    str(source.get("name", "")),
+                    str(source.get("url", "")),
+                    str(source.get("category", "综合")),
+                    str(source.get("weight", 1.0)),
+                ]
+            )
+        )
+    return "\n".join(lines)
 
 
 def latest_payload() -> dict[str, Any]:
@@ -255,7 +341,7 @@ def render_app() -> str:
       cursor: pointer;
       box-shadow: 0 10px 24px rgba(79, 195, 189, 0.24);
     }
-    .top-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+    .top-actions { display: flex; gap: 10px; flex-wrap: nowrap; justify-content: flex-end; align-items: center; }
     .theme-toggle {
       width: 44px;
       height: 44px;
@@ -307,6 +393,19 @@ def render_app() -> str:
       color: var(--text);
     }
     .search::placeholder { color: var(--muted); }
+    .source-button {
+      min-height: 44px;
+      padding: 0 16px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--panel);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+      box-shadow: 0 8px 20px rgba(47, 143, 200, 0.08);
+    }
     .category-filter { position: relative; }
     .category-button {
       width: 96px;
@@ -439,13 +538,87 @@ def render_app() -> str:
       position: relative;
     }
     .errors { border-color: #f3b4b4; color: var(--danger); margin-top: 16px; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background: rgba(8, 36, 43, 0.28);
+      backdrop-filter: blur(8px);
+    }
+    .modal-backdrop[hidden] { display: none; }
+    .source-modal {
+      width: min(680px, 100%);
+      max-height: min(760px, 88vh);
+      overflow: auto;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: var(--panel);
+      color: var(--text);
+      box-shadow: var(--shadow);
+      padding: 18px;
+    }
+    .source-modal h2 {
+      margin: 0;
+      font-family: var(--title-font);
+      font-size: 22px;
+      letter-spacing: 0;
+    }
+    .source-modal p { margin: 6px 0 14px; color: var(--muted); font-size: 14px; }
+    .source-list { display: grid; gap: 10px; margin: 12px 0 16px; }
+    .source-choice {
+      display: grid;
+      grid-template-columns: 20px minmax(0, 1fr);
+      gap: 10px;
+      align-items: start;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px;
+      background: rgba(255, 255, 255, 0.36);
+    }
+    body[data-theme="night"] .source-choice { background: rgba(255, 255, 255, 0.04); }
+    .source-choice input { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--accent); }
+    .source-name { font-weight: 800; }
+    .source-detail { color: var(--muted); font-size: 12px; margin-top: 3px; overflow-wrap: anywhere; }
+    .custom-sources {
+      width: 100%;
+      min-height: 110px;
+      resize: vertical;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 12px 14px;
+      font-size: 14px;
+      line-height: 1.5;
+      background: var(--panel);
+      color: var(--text);
+      font-family: var(--body-font);
+    }
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .secondary-button {
+      min-height: 40px;
+      padding: 0 14px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--panel);
+      color: var(--text);
+      font-weight: 800;
+      cursor: pointer;
+    }
     .hidden { display: none; }
     @media (max-width: 760px) {
       .shell { padding: 16px; }
       .topbar { display: block; }
       .top-actions { margin-top: 14px; }
-      .button { flex: 1; }
+      .button { flex: 1; min-width: 0; padding: 0 12px; }
       .theme-toggle { flex: 0 0 44px; }
+      .source-button { flex: 0 0 auto; }
       .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .toolbar { grid-template-columns: minmax(0, 1fr) 96px; }
       .links { justify-content: flex-start; }
@@ -465,6 +638,7 @@ def render_app() -> str:
       <div class="top-actions">
         <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换夜间模式">☀</button>
         <button class="button" id="refreshButton" type="button">获取最新热点</button>
+        <button class="source-button" id="sourceButton" type="button">信息来源</button>
       </div>
     </header>
     <section class="stats">
@@ -485,6 +659,18 @@ def render_app() -> str:
     <section class="hotlist" id="hotlist"></section>
     <section class="errors hidden" id="errors"></section>
   </main>
+  <div class="modal-backdrop" id="sourceModal" hidden>
+    <section class="source-modal" role="dialog" aria-modal="true" aria-labelledby="sourceModalTitle">
+      <h2 id="sourceModalTitle">信息来源</h2>
+      <p>勾选默认信息源，也可以在下方添加自定义 RSS。格式：名称 | RSS地址 | 分类 | 权重</p>
+      <div class="source-list" id="sourceChoices"></div>
+      <textarea class="custom-sources" id="customSources" spellcheck="false" placeholder="自定义源示例：&#10;我的资讯 | https://example.com/feed.xml | 综合 | 1.0"></textarea>
+      <div class="modal-actions">
+        <button class="secondary-button" id="closeSourceModal" type="button">关闭</button>
+        <button class="button" id="saveSourceModal" type="button">保存</button>
+      </div>
+    </section>
+  </div>
   <script>
     const state = { clusters: [] };
     const refreshButton = document.querySelector("#refreshButton");
@@ -492,10 +678,18 @@ def render_app() -> str:
     const searchInput = document.querySelector("#searchInput");
     const categoryButton = document.querySelector("#categoryButton");
     const categoryMenu = document.querySelector("#categoryMenu");
+    const sourceButton = document.querySelector("#sourceButton");
+    const sourceModal = document.querySelector("#sourceModal");
+    const sourceChoices = document.querySelector("#sourceChoices");
+    const customSources = document.querySelector("#customSources");
+    const closeSourceModal = document.querySelector("#closeSourceModal");
+    const saveSourceModal = document.querySelector("#saveSourceModal");
     const hotlist = document.querySelector("#hotlist");
     const statusText = document.querySelector("#statusText");
     const errors = document.querySelector("#errors");
     let activeCategory = "全部";
+    let defaultSources = [];
+    let selectedSourceIds = [];
 
     function applyTheme(theme) {
       document.body.dataset.theme = theme;
@@ -516,6 +710,77 @@ def render_app() -> str:
       } catch (error) {
         return "day";
       }
+    }
+
+    function storageGet(key) {
+      try {
+        return window.localStorage.getItem(key);
+      } catch (error) {
+        return null;
+      }
+    }
+
+    function storageSet(key, value) {
+      try {
+        window.localStorage.setItem(key, value);
+      } catch (error) {
+      }
+    }
+
+    function sourceId(line) {
+      return line.split("|").slice(0, 2).map((part) => part.trim()).join("|");
+    }
+
+    function parseSourceLines(text) {
+      return text.split("\\n")
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const parts = line.split("|").map((part) => part.trim());
+          return {
+            id: sourceId(line),
+            line,
+            name: parts[0] || "自定义源",
+            url: parts[1] || parts[0] || "",
+            category: parts[2] || "综合",
+            weight: parts[3] || "1.0"
+          };
+        });
+    }
+
+    function selectedSourceText() {
+      const selectedDefaults = defaultSources
+        .filter((source) => selectedSourceIds.includes(source.id))
+        .map((source) => source.line);
+      const custom = customSources.value.trim();
+      return [...selectedDefaults, custom].filter(Boolean).join("\\n");
+    }
+
+    function saveSourceSettings() {
+      selectedSourceIds = Array.from(sourceChoices.querySelectorAll("input:checked")).map((input) => input.value);
+      storageSet("hotnews-selected-source-ids", JSON.stringify(selectedSourceIds));
+      storageSet("hotnews-custom-sources", customSources.value);
+    }
+
+    function renderSourceChoices() {
+      sourceChoices.innerHTML = defaultSources.map((source) => `
+        <label class="source-choice">
+          <input type="checkbox" value="${escapeHtml(source.id)}" ${selectedSourceIds.includes(source.id) ? "checked" : ""}>
+          <span>
+            <span class="source-name">${escapeHtml(source.name)}</span>
+            <span class="source-detail">${escapeHtml(source.category)} · 权重 ${escapeHtml(source.weight)} · ${escapeHtml(source.url)}</span>
+          </span>
+        </label>
+      `).join("");
+    }
+
+    function openSourceModal() {
+      renderSourceChoices();
+      sourceModal.hidden = false;
+    }
+
+    function closeSources() {
+      sourceModal.hidden = true;
     }
 
     function escapeHtml(value) {
@@ -623,12 +888,36 @@ def render_app() -> str:
       render(await response.json());
     }
 
+    async function loadSources() {
+      const response = await fetch("/api/sources");
+      const data = await response.json();
+      defaultSources = parseSourceLines(data.sources_text || "");
+      const savedIds = storageGet("hotnews-selected-source-ids");
+      try {
+        selectedSourceIds = savedIds ? JSON.parse(savedIds) : defaultSources.map((source) => source.id);
+      } catch (error) {
+        selectedSourceIds = defaultSources.map((source) => source.id);
+      }
+      const validIds = new Set(defaultSources.map((source) => source.id));
+      selectedSourceIds = selectedSourceIds.filter((id) => validIds.has(id));
+      if (!selectedSourceIds.length) {
+        selectedSourceIds = defaultSources.map((source) => source.id);
+      }
+      customSources.value = storageGet("hotnews-custom-sources") || "";
+      renderSourceChoices();
+    }
+
     async function refresh() {
       refreshButton.disabled = true;
       refreshButton.textContent = "正在获取...";
       statusText.textContent = "正在抓取最新热点，通常需要十几秒。";
       try {
-        const response = await fetch("/api/refresh", { method: "POST" });
+        saveSourceSettings();
+        const response = await fetch("/api/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sources_text: selectedSourceText() })
+        });
         const data = await response.json();
         render(data);
         statusText.textContent = data.ok ? "热点已更新。" : "更新失败，请查看抓取失败信息。";
@@ -649,6 +938,16 @@ def render_app() -> str:
       categoryMenu.hidden = !isOpen;
       categoryButton.setAttribute("aria-expanded", isOpen ? "true" : "false");
     });
+    sourceButton.addEventListener("click", openSourceModal);
+    closeSourceModal.addEventListener("click", closeSources);
+    saveSourceModal.addEventListener("click", () => {
+      saveSourceSettings();
+      closeSources();
+      statusText.textContent = "信息来源已保存，点击获取最新热点后生效。";
+    });
+    sourceModal.addEventListener("click", (event) => {
+      if (event.target === sourceModal) closeSources();
+    });
     categoryMenu.addEventListener("click", (event) => {
       const option = event.target.closest(".category-option");
       if (!option) return;
@@ -665,6 +964,7 @@ def render_app() -> str:
     });
     searchInput.addEventListener("input", renderCards);
     applyTheme(savedTheme());
+    loadSources();
     loadLatest();
   </script>
 </body>
